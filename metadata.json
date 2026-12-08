@@ -1,0 +1,6 @@
+{
+  "name": "이음 학습 상담",
+  "description": "개념 이해부터 시험 대비 계획까지 학습자의 질문에 맞춰 단계별 공부 방향을 안내하는 학습 상담 챗봇 서비스",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
