@@ -13,35 +13,13 @@ interface DisplayMessage {
   timeLabel: string;
 }
 
-const DEFAULT_WELCOME_MESSAGES: DisplayMessage[] = [
-  {
-    id: 'sample-user',
-    role: 'user',
-    content:
-      '파이썬을 처음 시작하려고 하는데, 4주 동안 기초 문법부터 실습까지 공부 계획을 어떻게 세우면 좋을까요?',
-    timeLabel: '예시 질문',
-  },
-  {
-    id: 'sample-assistant',
-    role: 'assistant',
-    content: [
-      '4주 기준으로 개념 학습과 손코딩 실습을 균형 있게 나누면 지치지 않고 완주할 수 있습니다.',
-      '',
-      '- **1주차 (기초 문법 · 하루 60분):** 변수, 자료형, 조건문·반복문을 익히고 짧은 예제 5개씩 직접 타이핑해 보세요.',
-      '- **2주차 (함수·자료구조 · 하루 60분):** 리스트, 딕셔너리, 함수 정의를 연습하며 자주 쓰는 패턴을 노트에 정리합니다.',
-      '- **3~4주차 (미니 프로젝트 · 하루 70분):** 파일 입출력과 간단한 자동화 스크립트(할 일 목록, 성적 계산기 등)를 직접 만들어 보며 복습하세요.',
-      '',
-      '하루에 투자할 수 있는 시간이나 현재 프로그래밍 경험을 알려주시면 맞춤형 주간 계획표로 조정해 드릴게요.',
-    ].join('\n'),
-    timeLabel: '학습 가이드',
-  },
-];
-
 const QUICK_PROMPTS = [
   '파이썬 4주 공부 계획 수립해 줘',
   '비전공자 하루 1시간 파이썬 루틴 추천해 줘',
   '파이썬 기초 문법 다음 단계 학습법 알려줘',
 ];
+
+const CHATBOT_API_URL = 'https://ablaze-carnation-matter.ngrok-free.dev/mentor/chat';
 
 function formatKoreanTime(ms: number): string {
   return new Intl.DateTimeFormat('ko-KR', {
@@ -161,8 +139,7 @@ export function ChatbotPage() {
     };
   }, [authReady, user]);
 
-  const visibleMessages =
-    messages.length > 0 ? messages : historyLoaded ? DEFAULT_WELCOME_MESSAGES : [];
+  const visibleMessages = messages;
 
   const handleClearHistory = async () => {
     if (sending || clearing) return;
@@ -207,50 +184,93 @@ export function ChatbotPage() {
 
     try {
       if (user) {
-        await saveChatMessage(user, 'user', trimmed);
+        try {
+          await saveChatMessage(user, 'user', trimmed);
+        } catch (fsErr) {
+          console.error('Failed to save user chat message:', fsErr);
+        }
       }
 
-      const apiMessages = nextConversation.map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
-
-      const res = await fetch('/api/chat', {
+      const res = await fetch(CHATBOT_API_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true',
+        },
         body: JSON.stringify({
-          messages: apiMessages,
-          learningGoal: profile?.learningGoal || '',
-          userName: profile?.name || '',
+          session_id: 'student_1',
+          question: trimmed,
         }),
       });
 
-      const data = (await res.json()) as { reply?: string; error?: string };
-      if (!res.ok || !data.reply) {
-        throw new Error(data.error || '상담 답변을 불러오지 못했습니다.');
+      const rawBody = await res.text();
+      let parsed: Record<string, unknown> | null = null;
+      if (rawBody) {
+        try {
+          const json = JSON.parse(rawBody) as unknown;
+          if (json && typeof json === 'object') {
+            parsed = json as Record<string, unknown>;
+          }
+        } catch {
+          parsed = null;
+        }
       }
 
-      const replyText = data.reply;
+      if (!res.ok) {
+        const serverDetail =
+          parsed && typeof parsed.error === 'string'
+            ? parsed.error
+            : parsed && typeof parsed.message === 'string'
+              ? parsed.message
+              : parsed && typeof parsed.detail === 'string'
+                ? parsed.detail
+                : '';
+        throw new Error(
+          `서버 응답 오류 (HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''})${
+            serverDetail ? `: ${serverDetail}` : ''
+          }`
+        );
+      }
+
+      if (!parsed) {
+        throw new Error('서버 응답을 JSON 형식으로 해석할 수 없습니다.');
+      }
+
+      const answerText = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
+      if (!answerText) {
+        throw new Error('서버 응답 데이터에 answer 값이 없습니다.');
+      }
+
       const assistantMsg: DisplayMessage = {
         id: `local_${Date.now()}_a`,
         role: 'assistant',
-        content: replyText,
+        content: answerText,
         timeLabel: formatKoreanTime(Date.now()),
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
 
       if (user) {
-        await saveChatMessage(user, 'assistant', replyText);
+        try {
+          await saveChatMessage(user, 'assistant', answerText);
+        } catch (fsErr) {
+          console.error('Failed to save assistant chat message:', fsErr);
+        }
       }
 
       setTimeout(() => {
         bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
       }, 50);
     } catch (err) {
-      setChatError(
-        err instanceof Error ? err.message : '상담 응답을 받아오는 중 오류가 발생했습니다.'
-      );
+      if (err instanceof TypeError) {
+        setChatError(
+          `서버와 통신할 수 없습니다 (${err.message}). 네트워크 상태나 서버 연결을 확인해 주세요.`
+        );
+      } else {
+        setChatError(
+          err instanceof Error ? err.message : '서버와 통신 중 알 수 없는 오류가 발생했습니다.'
+        );
+      }
     } finally {
       setSending(false);
     }
@@ -370,17 +390,24 @@ export function ChatbotPage() {
         )}
 
         {historyLoaded && messages.length === 0 && !sending && (
-          <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-sm">
-            {QUICK_PROMPTS.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                onClick={() => void sendMessageText(prompt)}
-                className="px-gutter-md py-2 rounded-DEFAULT border border-light-outline bg-light-surface-container-lowest text-light-on-surface font-label text-label-md hover:bg-light-surface-container-low transition-colors duration-150 whitespace-nowrap cursor-pointer"
-              >
-                {prompt}
-              </button>
-            ))}
+          <div className="flex flex-col gap-gutter-md pt-gutter-sm">
+            <div className="rounded-md border border-light-outline bg-light-surface-container-lowest p-gutter-lg shadow-[4px_4px_0px_0px_#000000]">
+              <p className="font-body text-body-lg text-light-on-surface text-pretty">
+                아래 입력창에 질문을 입력하거나 추천 질문을 눌러 학습 상담을 시작해 보세요.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-gutter-sm">
+              {QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => void sendMessageText(prompt)}
+                  className="px-gutter-md py-2 rounded-DEFAULT border border-light-outline bg-light-surface-container-lowest text-light-on-surface font-label text-label-md hover:bg-light-surface-container-low transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
